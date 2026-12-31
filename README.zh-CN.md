@@ -1,10 +1,34 @@
-# HexCommit
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="HexCommit" width="600">
+  </picture>
+</p>
 
-**每个 commit hash 都是一卦。抽到凶卦？amend 改命。**
+<p align="center">
+  <b>每个 commit hash 都是一卦。抽到凶卦？amend 改命。</b>
+</p>
 
-[English](README.md) | 简体中文
+<p align="center">
+  <a href="https://github.com/kokokoXUY/hexcommit/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/kokokoXUY/hexcommit/test.yml?branch=main&label=tests&style=flat-square&labelColor=1f2328" alt="tests"></a>
+  <a href="https://github.com/kokokoXUY/hexcommit/releases"><img src="https://img.shields.io/github/v/release/kokokoXUY/hexcommit?label=release&color=d1242f&style=flat-square&labelColor=1f2328" alt="release"></a>
+  <a href="#安装"><img src="https://img.shields.io/badge/dependencies-0-d1242f?style=flat-square&labelColor=1f2328" alt="dependencies"></a>
+  <a href="git-hex"><img src="https://img.shields.io/badge/shell-POSIX-d1242f?style=flat-square&labelColor=1f2328" alt="shell"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d1242f?style=flat-square&labelColor=1f2328" alt="license"></a>
+</p>
 
-![第一次提交抽到第 47 卦困，凶。amend 之后变成第 11 卦泰，吉。](demo/demo.zh-CN.gif)
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#使用">使用</a> ·
+  <a href="#集齐六十四卦">集齐六十四卦</a> ·
+  <a href="#名-commit-的卦">名 commit 的卦</a> ·
+  <a href="#起卦规则">起卦规则</a> ·
+  <a href="README.md">English</a>
+</p>
+
+<p align="center">
+  <img src="demo/demo.zh-CN.gif" alt="第一次提交抽到第 47 卦困，凶。amend 之后变成第 11 卦泰，吉。" width="760">
+</p>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kokokoXUY/hexcommit/main/install.sh | sh

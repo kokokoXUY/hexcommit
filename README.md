@@ -1,10 +1,34 @@
-# HexCommit
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="HexCommit" width="600">
+  </picture>
+</p>
 
-**Your commit hash is a hexagram. Bad omen? Amend your fate.**
+<p align="center">
+  <b>Your commit hash is a hexagram. Bad omen? Amend your fate.</b>
+</p>
 
-English | [简体中文](README.zh-CN.md)
+<p align="center">
+  <a href="https://github.com/kokokoXUY/hexcommit/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/kokokoXUY/hexcommit/test.yml?branch=main&label=tests&style=flat-square&labelColor=1f2328" alt="tests"></a>
+  <a href="https://github.com/kokokoXUY/hexcommit/releases"><img src="https://img.shields.io/github/v/release/kokokoXUY/hexcommit?label=release&color=d1242f&style=flat-square&labelColor=1f2328" alt="release"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/dependencies-0-d1242f?style=flat-square&labelColor=1f2328" alt="dependencies"></a>
+  <a href="git-hex"><img src="https://img.shields.io/badge/shell-POSIX-d1242f?style=flat-square&labelColor=1f2328" alt="shell"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d1242f?style=flat-square&labelColor=1f2328" alt="license"></a>
+</p>
 
-![A commit draws hexagram 47, a bad omen. Amending it draws hexagram 11, a good omen.](demo/demo.gif)
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#use">Usage</a> ·
+  <a href="#collect-all-64">Collect all 64</a> ·
+  <a href="#famous-commits">Famous commits</a> ·
+  <a href="#how-a-hash-becomes-a-hexagram">How it works</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <img src="demo/demo.gif" alt="A commit draws hexagram 47, a bad omen. Amending it draws hexagram 11, a good omen." width="760">
+</p>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kokokoXUY/hexcommit/main/install.sh | sh
