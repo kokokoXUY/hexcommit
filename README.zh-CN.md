@@ -21,6 +21,7 @@
   <a href="#安装">安装</a> ·
   <a href="#使用">使用</a> ·
   <a href="#集齐六十四卦">集齐六十四卦</a> ·
+  <a href="#pr-算卦">PR 算卦</a> ·
   <a href="#名-commit-的卦">名 commit 的卦</a> ·
   <a href="#起卦规则">起卦规则</a> ·
   <a href="README.md">English</a>
@@ -131,6 +132,37 @@ rebase 期间、CI 里，以及没有终端的地方，HexCommit 不会输出任
 
 后面的参数会交给 `git log`，可以拿来互相比较：`git hex dex --author=alice`，
 或者 `git hex dex --since=2026-01-01`。
+
+## PR 算卦
+
+让全队一起认命。这个 GitHub Action 会给每个 PR 算一卦：
+
+> ### ䷮ 第 47 卦 · 困 · 凶
+>
+> 依赖锁死，CI 排队，方案还在会上。先喝口水。
+>
+> **今日不宜合并。** 再推一个 commit，就能换一卦。
+
+```yaml
+# .github/workflows/hexagram.yml
+name: hexagram
+on: pull_request
+permissions:
+  pull-requests: write
+jobs:
+  cast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: kokokoXUY/hexcommit@v0.4.0
+        with:
+          lang: zh   # 也可以是 en 或 both
+```
+
+每个 PR 只有一条评论，推了新 commit 就原地更新，还会写上一卦是什么。它只是个玩笑，
+不会让检查失败，也不会拦住合并。
+
+它只看 commit hash，不会检出或运行 PR 里的任何代码。来自 fork 的 PR，GitHub 只允许
+`on: pull_request_target` 的工作流发评论；不用它的话，卦会显示在任务摘要里。
 
 ## 名 commit 的卦
 

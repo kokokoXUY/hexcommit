@@ -1,0 +1,13 @@
+name: hexagram
+# pull_request_target, so that pull requests from forks get their hexagram too.
+# That is safe only because nothing here checks out or runs their code.
+on: pull_request_target
+permissions:
+  pull-requests: write
+jobs:
+  cast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: kokokoXUY/hexcommit@main
+        with:
+          lang: both

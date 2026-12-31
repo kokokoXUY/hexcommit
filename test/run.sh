@@ -425,6 +425,83 @@ has 'foreign git-hex' 'leaving it alone' "$out"
 ok 'foreign git-hex untouched' 'someone else' "$(cat "$tmp/bin/git-hex")"
 mv -f "$tmp/git-hex" "$tmp/bin/git-hex"
 
+# --- the GitHub Action --------------------------------------------------------
+
+if command -v jq >/dev/null; then
+  mkdir "$tmp/gh"
+  cat >"$tmp/gh/gh" <<'EOF'
+#!/bin/sh
+# Answers questions from comments.json and writes down everything else.
+[ ! -e "$FAKE/broken" ] || exit 1
+question='' notes=''
+while [ $# -gt 0 ]; do
+  case $1 in
+  --jq) question=$2 ;;
+  -X) notes="method $2
+" ;;
+  repos/*) notes="${notes}path $1
+" ;;
+  body=*) notes=$notes${1#body=} ;;
+  esac
+  shift
+done
+if [ -n "$question" ]; then
+  jq -r "$question" "$FAKE/comments.json" | tr -d '\r'
+else
+  printf '%s\n' "$notes" >"$FAKE/sent"
+fi
+EOF
+  chmod +x "$tmp/gh/gh"
+  comments() { printf '[%s]' "$1" >"$tmp/gh/comments.json"; }
+  action() { # <hash> [<pull request>] [<language>]
+    rm -f "$tmp/gh/sent" "$tmp/gh/summary"
+    said=$(FAKE=$tmp/gh PATH=$tmp/gh:$PATH GITHUB_STEP_SUMMARY=$tmp/gh/summary \
+      HEX_SHA=$1 HEX_PR=${2-7} HEX_LANG=${3-en} HEX_REPO=o/r "${TEST_SHELL:-/bin/sh}" "$root/action.sh" 2>&1)
+    code=$? sent=$(cat "$tmp/gh/sent" 2>/dev/null)
+  }
+  first=d29f5dd000000000000000000000000000000000 second=9cbb757000000000000000000000000000000000
+  someone='{"id":1,"user":{"login":"mallory"},"body":"<!-- hexcommit:1:9cbb757 -->\nmine"}'
+  other='{"id":2,"user":{"login":"github-actions[bot]"},"body":"coverage went up"}'
+  ours='{"id":3,"user":{"login":"github-actions[bot]"},"body":"<!-- hexcommit:47:d29f5dd -->\n### old"}'
+
+  comments "$someone,$other"
+  action $first
+  has 'action: a new comment' 'path repos/o/r/issues/7/comments
+<!-- hexcommit:47:d29f5dd -->
+### ䷮ Hexagram 47 · 困 Exhausted · bad omen' "$sent"
+  has 'action: advice' 'Not a day to merge' "$sent"
+  case $sent in *'Fate amended'*) ok 'action: no fate to amend yet' '' "$sent" ;; esac
+  has 'action: job summary' 'Hexagram 47' "$(cat "$tmp/gh/summary")"
+  action $first 7 zh
+  has 'action: Chinese' '第 47 卦 · 困 · 凶' "$sent"
+  action $first 7 both
+  has 'action: both languages' '再推一个 commit' "$sent"
+  has 'action: both languages' 'Push another commit' "$sent"
+  action $first 7 fr
+  has 'action: unknown language' 'Using en' "$said"
+
+  comments "$someone,$other,$ours"
+  action $second
+  has 'action: updates its own comment' 'method PATCH
+path repos/o/r/issues/comments/3
+<!-- hexcommit:11:9cbb757 -->' "$sent"
+  has 'action: remembers the old fate' 'It was 困 Exhausted, a bad omen' "$sent"
+  action $first
+  ok 'action: nothing new, nothing sent' '' "$sent"
+
+  action $first ''
+  ok 'action: outside a pull request' '0 ' "$code $sent"
+  action 'x; touch pwned'
+  ok 'action: not a hash' '0 ' "$code $sent"
+  touch "$tmp/gh/broken"
+  action $first
+  has 'action: may not comment' 'pull_request_target' "$said"
+  ok 'action: never fails the job' 0 $code
+  has 'action: summary even then' 'Hexagram 47' "$(cat "$tmp/gh/summary")"
+else
+  echo 'skip: testing the GitHub Action needs jq'
+fi
+
 # --- the config hook, Git 2.54 and later --------------------------------------
 
 PATH=$tmp/bin:$base_path

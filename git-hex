@@ -5,7 +5,7 @@
 #
 # One POSIX sh file. Needs git and nothing else. Never touches the network.
 
-VERSION=0.3.0
+VERSION=0.4.0
 
 usage() {
   cat <<'EOF'

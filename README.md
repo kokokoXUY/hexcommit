@@ -21,6 +21,7 @@
   <a href="#install">Install</a> ·
   <a href="#use">Usage</a> ·
   <a href="#collect-all-64">Collect all 64</a> ·
+  <a href="#pull-requests">Pull requests</a> ·
   <a href="#famous-commits">Famous commits</a> ·
   <a href="#how-a-hash-becomes-a-hexagram">How it works</a> ·
   <a href="README.zh-CN.md">简体中文</a>
@@ -137,6 +138,39 @@ too. So think twice before you amend one away.
 
 Options go to `git log`, so you can compare: `git hex dex --author=alice`, or
 `git hex dex --since=2026-01-01`.
+
+## Pull requests
+
+Your whole team can share the blame. This GitHub Action casts a hexagram for
+every pull request:
+
+> ### ䷮ Hexagram 47 · 困 Exhausted · bad omen
+>
+> Deadlocked deps, queued CI, one more meeting. Drink some water.
+>
+> **Not a day to merge.** Push another commit to change its fate.
+
+```yaml
+# .github/workflows/hexagram.yml
+name: hexagram
+on: pull_request
+permissions:
+  pull-requests: write
+jobs:
+  cast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: kokokoXUY/hexcommit@v0.4.0
+        with:
+          lang: en   # or zh, or both
+```
+
+It keeps a single comment up to date and remembers the previous hexagram. It is
+a joke, not a gate: it never fails, and never blocks a merge.
+
+It only looks at the commit hash and never checks out or runs any code from the
+pull request. GitHub lets no workflow comment on pull requests from forks unless
+it runs `on: pull_request_target`. Without that, the hexagram is in the job summary.
 
 ## Famous commits
 
