@@ -1,0 +1,690 @@
+#!/bin/sh
+# hexcommit - your commit hash is a hexagram.
+# https://github.com/kokokoXUY/hexcommit
+# SPDX-License-Identifier: MIT
+#
+# One POSIX sh file. Needs git and nothing else. Never touches the network.
+
+VERSION=0.1.0
+
+usage() {
+  cat <<'EOF'
+Your commit hash is a hexagram. Bad omen? Amend your fate.
+
+usage: git hex [--oneline] [--lang zh|en|both] [<commit>]
+       git hex install [--local]
+       git hex uninstall [--local]
+
+  <commit>     any commit, branch or tag (default: HEAD)
+  --oneline    print one line instead of the card
+  --lang       zh, en or both (default: follow your locale)
+
+  install      show a hexagram after every commit
+                 Git 2.54+: all repositories, through your global Git config
+                 older Git: this repository, through .git/hooks/post-commit
+  uninstall    remove the hook and hexcommit itself
+  --local      only this repository; uninstall keeps the git hex command
+
+settings:
+  git config --global hexcommit.lang  zh|en|both
+  git config --global hexcommit.style card|oneline
+  HEXCOMMIT=off git commit ...        skip the hexagram once
+EOF
+}
+
+die() {
+  printf 'hexcommit: %s\n' "$*" >&2
+  exit 1
+}
+
+# ---------------------------------------------------------------------------
+# The 64 hexagrams, in King Wen order.
+# Keep zh within 33 characters and en within 66, so a card fits 80 columns.
+# en must stay ASCII: it is also what non-UTF-8 terminals get.
+# ---------------------------------------------------------------------------
+
+hexagram() {
+  case $1 in
+  1) han=乾 name='Force' omen=good
+    zh='六爻全阳，检查全绿。趁测试没反应过来，赶紧推。'
+    en='All lines solid, all checks green. Push before the tests notice.' ;;
+  2) han=坤 name='Field' omen=good
+    zh='大地承载一切，包括你那个 800 行的 utils。'
+    en='The earth carries everything. Even your 800-line utils file.' ;;
+  3) han=屯 name='Rough Start' omen=bad
+    zh='万事开头难，尤其是配环境。先让它跑起来。'
+    en='Every beginning is hard. Especially the dev environment.' ;;
+  4) han=蒙 name='Beginner' omen=neutral
+    zh='问第一遍，有人答。问第三遍，只会收到文档链接。'
+    en='Ask once, get an answer. Ask three times, get a docs link.' ;;
+  5) han=需 name='Waiting' omen=neutral
+    zh='等。CI 在跑，review 在排队，咖啡在滴。'
+    en='Wait. CI is running, review is queued, coffee is brewing.' ;;
+  6) han=讼 name='Dispute' omen=bad
+    zh='tab 还是空格？这场架谁赢了都算输。'
+    en='Tabs or spaces? Whoever wins this thread has already lost.' ;;
+  7) han=师 name='Army' omen=neutral
+    zh='九个人修一个 bug。先定谁拍板，再拉群。'
+    en='Nine engineers, one bug. Pick a leader before you pick a channel.' ;;
+  8) han=比 name='Alliance' omen=good
+    zh='有人主动要 review 你的 PR。快答应，别等他反悔。'
+    en='Someone offered to review your PR. Say yes before they wake up.' ;;
+  9) han=小畜 name='Small Savings' omen=neutral
+    zh='密云不雨：忙了一整天，diff 只有三行。'
+    en='Dense clouds, no rain: a full day of work, a three-line diff.' ;;
+  10) han=履 name='Treading' omen=neutral
+    zh='你正踩着老虎尾巴，它叫生产环境配置。脚步轻点。'
+    en='You are stepping on a tiger. Its name is production config.' ;;
+  11) han=泰 name='Peace' omen=good
+    zh='前后端今天说的是同一种语言。珍惜。'
+    en='Frontend and backend agree on the schema. Savor it.' ;;
+  12) han=否 name='Blocked' omen=bad
+    zh='上下不通：接口改了没人说，文档还是去年的。'
+    en='Nothing flows. The API changed and nobody told the docs.' ;;
+  13) han=同人 name='Fellowship' omen=good
+    zh='全组用上了同一个格式化工具。天下大同。'
+    en='The whole team runs the same formatter. World peace achieved.' ;;
+  14) han=大有 name='Abundance' omen=good
+    zh='测试通过，缓存命中，没人找你。大丰收。'
+    en='Tests pass, the cache hits, nobody pinged you. A great harvest.' ;;
+  15) han=谦 name='Modesty' omen=good
+    zh='commit message 很克制，代码自己会说话。'
+    en='Quiet commit message, solid diff. Let the code do the bragging.' ;;
+  16) han=豫 name='Enthusiasm' omen=neutral
+    zh='周五下午五点，兴致勃勃想发版。先坐下。'
+    en='High spirits at 5 pm on a Friday. Step away from the deploy.' ;;
+  17) han=随 name='Following' omen=good
+    zh='顺着框架走，别跟框架打架。'
+    en='Go with the framework. Fighting it only creates another one.' ;;
+  18) han=蛊 name='Decay' omen=bad
+    zh='皿中有虫，字面意义上的 bug。前任写的，现在归你。'
+    en='Worms in a bowl: literally bugs. They are yours now.' ;;
+  19) han=临 name='Approach' omen=good
+    zh='上线在即，排期居然是准的。一鼓作气收尾。'
+    en='Launch is near and the estimate was right. Finish the thing.' ;;
+  20) han=观 name='Watching' omen=neutral
+    zh='先看日志，再动手。看十分钟，省三小时。'
+    en='Read the logs first. Ten minutes now saves three hours later.' ;;
+  21) han=噬嗑 name='Biting Through' omen=neutral
+    zh='牙缝里卡着东西，是个 merge conflict。咬断它。'
+    en='Something is stuck in your teeth: a merge conflict. Bite down.' ;;
+  22) han=贲 name='Grace' omen=neutral
+    zh='界面很漂亮，后端返回 500。先修里子。'
+    en='The UI is gorgeous. The backend returns 500. Fix the inside.' ;;
+  23) han=剥 name='Peeling' omen=bad
+    zh='你删了一行没用的代码，三个服务表示有用。'
+    en='You removed one unused line. Three services disagree.' ;;
+  24) han=复 name='Return' omen=good
+    zh='revert 也是一种前进。绿灯回来了。'
+    en='Reverting is also progress. The build is green again.' ;;
+  25) han=无妄 name='No Fault' omen=neutral
+    zh='没碰过的代码自己坏了。不怪你，但还得你修。'
+    en='You never touched it and it broke anyway. Still yours to fix.' ;;
+  26) han=大畜 name='Great Savings' omen=good
+    zh='攒出一个很棒的大 PR。请拆成五个。'
+    en='A mountain of good work in a single PR. Now split it in five.' ;;
+  27) han=颐 name='Nourishment' omen=good
+    zh='管住嘴，少吃依赖。node_modules 已经够胖了。'
+    en='Mind what you swallow. node_modules is heavy enough already.' ;;
+  28) han=大过 name='Overload' omen=bad
+    zh='大梁弯了：一个函数扛着 900 行。快加根柱子。'
+    en='The roof beam is sagging. One function holds up 900 lines.' ;;
+  29) han=坎 name='Abyss' omen=bad
+    zh='坑里还有坑。别修补丁的补丁了，回滚吧。'
+    en='A pit inside a pit. Stop fixing the fix. Revert.' ;;
+  30) han=离 name='Fire' omen=neutral
+    zh='火光很亮。确认一下是灵感，还是机房。'
+    en='A bright fire. Check whether it is insight or the server room.' ;;
+  31) han=咸 name='Attraction' omen=good
+    zh='结对编程：你刚想到，对方已经敲完了。'
+    en='Pair programming: you think it, they have already typed it.' ;;
+  32) han=恒 name='Endurance' omen=good
+    zh='别重写。这段代码熬走了四个框架。'
+    en='Do not rewrite it. This code has outlived four frameworks.' ;;
+  33) han=遁 name='Retreat' omen=neutral
+    zh='撤退也是策略。关掉这个分支，不丢人。'
+    en='Retreat is a strategy. Close the branch, keep your dignity.' ;;
+  34) han=大壮 name='Great Power' omen=neutral
+    zh='你有 force push 的权限，不代表你该用。'
+    en='You have force-push rights. That is not a reason to use them.' ;;
+  35) han=晋 name='Progress' omen=good
+    zh='进度条真的在动。趁热再合一个。'
+    en='The progress bar is actually moving. Merge one more.' ;;
+  36) han=明夷 name='Dimmed Light' omen=bad
+    zh='光埋进了地里：生产环境没有日志。先加上，别猜。'
+    en='The light went underground: production has no logs. Add some.' ;;
+  37) han=家人 name='Family' omen=good
+    zh='每个模块只管自己的事。家和万事兴。'
+    en='Every module minds its own business. A happy household.' ;;
+  38) han=睽 name='Opposition' omen=bad
+    zh='你本地能跑，他本地不能。你们都是对的。'
+    en='Works on your machine, fails on theirs. You are both right.' ;;
+  39) han=蹇 name='Obstruction' omen=bad
+    zh='前面是坑，后面是山，中间是循环依赖。绕路吧。'
+    en='Pit ahead, mountain behind, circular import between. Detour.' ;;
+  40) han=解 name='Release' omen=good
+    zh='卡了三天的 bug 解开了。是个拼写错误。'
+    en='The three-day bug is solved. It was a typo.' ;;
+  41) han=损 name='Decrease' omen=good
+    zh='删了 400 行，功能一个没少。最好的那种 commit。'
+    en='Minus 400 lines, zero features lost. The best kind of commit.' ;;
+  42) han=益 name='Increase' omen=good
+    zh='你加了一个测试，未来的你少熬一个通宵。'
+    en='You added a test. Future you sleeps through the night.' ;;
+  43) han=夬 name='Resolve' omen=neutral
+    zh='下决心吧，那个 TODO 从 2019 年等到现在。'
+    en='Decide already. That TODO has been waiting since 2019.' ;;
+  44) han=姤 name='Encounter' omen=neutral
+    zh='偶遇一个小 warning。别心软，它会长大。'
+    en='You met a tiny warning today. Do not get attached. It grows.' ;;
+  45) han=萃 name='Gathering' omen=good
+    zh='人到齐了，会议居然有结论。'
+    en='Everyone showed up and the meeting reached a decision.' ;;
+  46) han=升 name='Rising' omen=good
+    zh='版本号稳步上升，一次一个小版本。'
+    en='Version numbers go up. One careful minor release at a time.' ;;
+  47) han=困 name='Exhausted' omen=bad
+    zh='依赖锁死，CI 排队，方案还在会上。先喝口水。'
+    en='Deadlocked deps, queued CI, one more meeting. Drink some water.' ;;
+  48) han=井 name='The Well' omen=neutral
+    zh='城能搬，井搬不走。重写了三次，数据库还是那个。'
+    en='Towns move, the well stays. Three rewrites, same database.' ;;
+  49) han=革 name='Revolution' omen=neutral
+    zh='重构的时机到了。先跟大家说一声。'
+    en='The time to refactor has come. Tell the others first.' ;;
+  50) han=鼎 name='The Cauldron' omen=good
+    zh='新架构三足鼎立，三只脚都有测试。'
+    en='The new architecture stands on three legs. All of them tested.' ;;
+  51) han=震 name='Thunder' omen=neutral
+    zh='报警响了。深呼吸，先看是不是测试环境。'
+    en='The pager goes off. Breathe. Then check if it is staging.' ;;
+  52) han=艮 name='Stillness' omen=neutral
+    zh='停手。今天最好的改动，就是不改。'
+    en='Stop. The best change you can make today is none.' ;;
+  53) han=渐 name='Gradual' omen=good
+    zh='一次一小步，步步能回滚。大雁就是这么发版的。'
+    en='Small steps, every one reversible. This is how geese deploy.' ;;
+  54) han=归妹 name='Hasty Match' omen=bad
+    zh='没看 README 就跟这个依赖过上了日子。'
+    en='You married that dependency without reading its README.' ;;
+  55) han=丰 name='Fullness' omen=neutral
+    zh='日到中天，流量到顶。趁现在扩容。'
+    en='High noon, peak traffic. Scale up before the sun moves.' ;;
+  56) han=旅 name='Traveler' omen=neutral
+    zh='你只是路过这个仓库。改完就走，别动人家的缩进。'
+    en='You are a guest in this repo. Fix it, keep their indentation.' ;;
+  57) han=巽 name='Wind' omen=neutral
+    zh='风无孔不入，空格也是。检查一下 YAML 缩进。'
+    en='Wind slips in everywhere. So does whitespace. Check your YAML.' ;;
+  58) han=兑 name='Joy' omen=good
+    zh='PR 一分钟就过了，唯一的评论是个表情。'
+    en='Approved in one minute, and the only comment was an emoji.' ;;
+  59) han=涣 name='Scattered' omen=neutral
+    zh='心散了：开着 47 个标签页，没一个跟这个 bug 有关。'
+    en='Focus scattered: 47 tabs open, none of them about this bug.' ;;
+  60) han=节 name='Limits' omen=neutral
+    zh='触发限流了。API 要歇一歇，你也是。'
+    en='Rate limit reached. The API needs a break, and so do you.' ;;
+  61) han=中孚 name='Trust' omen=good
+    zh='你信测试，测试也配得上你的信任。难得。'
+    en='You trust the tests and the tests deserve it. Rare.' ;;
+  62) han=小过 name='Small Excess' omen=neutral
+    zh='可小事，不可大事。改改错别字，别碰登录。'
+    en='Small things yes, big things no. Fix the typo, leave auth alone.' ;;
+  63) han=既济 name='Done' omen=neutral
+    zh='全部完成。每次事故都是从这句话开始的。'
+    en='Everything is done. Every outage starts with this sentence.' ;;
+  64) han=未济 name='Not Yet' omen=neutral
+    zh='六十四卦的最后一卦，是个 TODO。'
+    en='The final hexagram of the I Ching is a TODO.' ;;
+  *) return 1 ;;
+  esac
+}
+
+# The Unicode hexagrams run in King Wen order from U+4DC0, UTF-8 E4 B7 80.
+glyph() {
+  # shellcheck disable=SC2059
+  printf "\\344\\267\\$(printf '%o' $((127 + $1)))"
+}
+
+# ---------------------------------------------------------------------------
+# Casting
+# ---------------------------------------------------------------------------
+
+# king_wen <lower> <upper>: trigrams as 3-bit numbers, bottom line first.
+king_wen() {
+  case $1 in
+  0) set -- "$2" 2 23 8 20 16 35 45 12 ;;  # 坤 below
+  1) set -- "$2" 15 52 39 53 62 56 31 33 ;; # 艮
+  2) set -- "$2" 7 4 29 59 40 64 47 6 ;;   # 坎
+  3) set -- "$2" 46 18 48 57 32 50 28 44 ;; # 巽
+  4) set -- "$2" 24 27 3 42 51 21 17 25 ;; # 震
+  5) set -- "$2" 36 22 63 37 55 30 49 13 ;; # 离
+  6) set -- "$2" 19 41 60 61 54 38 58 10 ;; # 兑
+  7) set -- "$2" 11 26 5 9 34 14 43 1 ;;   # 乾
+  esac
+  shift $(($1 + 1))
+  number=$1
+}
+
+# cast <hash>: sets lines (bottom to top), primary and changed.
+# A line is the number of 1s in its three bits:
+#   3 old yang (moving), 2 young yin, 1 young yang, 0 old yin (moving)
+cast() {
+  bits=$((0x${1%"${1#?????}"} >> 2))
+  lines='' now=0 next=0
+  for shift_by in 15 12 9 6 3 0; do
+    three=$((bits >> shift_by & 7))
+    ones=$(((three & 1) + (three >> 1 & 1) + (three >> 2 & 1)))
+    lines="$lines $ones"
+    now=$((now * 2 + ones % 2))
+    case $ones in
+    0 | 1) next=$((next * 2 + 1)) ;;
+    *) next=$((next * 2)) ;;
+    esac
+  done
+  king_wen $((now >> 3)) $((now & 7))
+  primary=$number
+  king_wen $((next >> 3)) $((next & 7))
+  changed=$number
+}
+
+# ---------------------------------------------------------------------------
+# Drawing
+# ---------------------------------------------------------------------------
+
+load_settings() {
+  lang=${opt_lang:-} style=${opt_style:-}
+  while read -r key value; do
+    case $key in
+    hexcommit.lang) [ -n "${opt_lang:-}" ] || lang=$value ;;
+    hexcommit.style) [ -n "${opt_style:-}" ] || style=$value ;;
+    esac
+  done <<EOF
+$(git config --get-regexp '^hexcommit\.' 2>/dev/null)
+EOF
+
+  case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in
+  *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) utf8=1 ;;
+  *) utf8=0 ;;
+  esac
+  case $lang in
+  zh | both) utf8=1 ;;
+  en) ;;
+  *)
+    lang=en
+    case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+    zh*) [ $utf8 = 0 ] || lang=zh ;;
+    esac
+    ;;
+  esac
+
+  red='' green='' cyan='' yellow='' bold='' dim='' reset=''
+  tty=false
+  [ ! -t 1 ] || tty=true
+  if [ -z "${NO_COLOR:-}" ] &&
+    [ "$(git config --get-colorbool color.hexcommit $tty 2>/dev/null)" = true ]; then
+    esc=$(printf '\033')
+    red="$esc[31m" green="$esc[32m" cyan="$esc[36m" yellow="$esc[33m"
+    bold="$esc[1m" dim="$esc[2m" reset="$esc[0m"
+  fi
+
+  if [ $utf8 = 1 ]; then
+    yang='━━━━━━━' yin='━━━ ━━━' old_yang='○' old_yin='×' dot='·' arrow='→'
+  else
+    yang='=======' yin='=== ===' old_yang='o' old_yin='x' dot='-' arrow='->'
+  fi
+}
+
+# title <number>: the hexagram's name in the chosen language.
+title() {
+  hexagram "$1"
+  case $lang$utf8 in
+  zh*) label="$1 $han" ;;
+  *0) label="#$1 $name" ;;
+  en*) label="#$1 $han $name" ;;
+  both*) label="$1 $han $name" ;;
+  esac
+}
+
+# row <line> <text>
+row() {
+  case $1 in
+  0) bar=$yin mark=$old_yin ;;
+  1) bar=$yang mark='' ;;
+  2) bar=$yin mark='' ;;
+  3) bar=$yang mark=$old_yang ;;
+  esac
+  printf '  %s%s%s' "$color" "$bar" "$reset"
+  if [ -n "$mark" ]; then
+    printf ' %s%s%s' "$yellow" "$mark" "$reset"
+  elif [ -n "$2" ]; then
+    printf '  '
+  fi
+  [ -z "$2" ] || printf '   %s' "$2"
+  printf '\n'
+}
+
+# draw <hash> <short hash or empty> <hint: none|amend|wait>
+draw() {
+  cast "$1"
+  becomes=''
+  if [ "$changed" != "$primary" ]; then
+    title "$changed"
+    becomes=$label
+  fi
+  title "$primary"
+
+  case $omen in
+  good) color=$green verdict_zh=吉 verdict_en='good omen' ;;
+  bad) color=$red verdict_zh=凶 verdict_en='bad omen' ;;
+  *) color=$cyan verdict_zh=平 verdict_en='neutral omen' ;;
+  esac
+  picture=''
+  [ $utf8 = 0 ] || picture=" $(glyph "$primary")"
+
+  if [ "$style" = oneline ]; then
+    case $lang in
+    zh) verdict=$verdict_zh text=$zh ;;
+    both) verdict=$verdict_zh text="$zh $en" ;;
+    *) verdict=$verdict_en text=$en ;;
+    esac
+    [ -z "$becomes" ] || becomes=" $dim$arrow $becomes$reset"
+    printf '%s%s%s%s %s%s%s %s %s%s%s\n' "${2:+$2 }" "$bold" "$label" "$reset" \
+      "$color" "$verdict" "$reset" "$dot" "$text" "$becomes" "$picture"
+    return
+  fi
+
+  case $lang in
+  zh | both)
+    [ "$lang" = zh ] && label=$han || label="$han $name"
+    head="${bold}第 $primary 卦 $dot $label$reset $dot $color$bold$verdict_zh$reset$picture"
+    [ -z "$becomes" ] || becomes="${dim}变卦 $arrow $becomes$reset"
+    case $3 in
+    amend) hint="${yellow}不认命？git commit --amend --no-edit$reset" ;;
+    wait) hint="${yellow}同一秒内重摇，hash 没变。等一秒再 amend。$reset" ;;
+    *) hint='' ;;
+    esac
+    ;;
+  *)
+    head="$bold$label$reset $dot $color$bold$verdict_en$reset$picture"
+    [ -z "$becomes" ] || becomes="${dim}changing to $arrow $becomes$reset"
+    case $3 in
+    amend) hint="${yellow}Amend your fate: git commit --amend --no-edit$reset" ;;
+    wait) hint="${yellow}Same second, same hash, same fate. Wait a moment and amend.$reset" ;;
+    *) hint='' ;;
+    esac
+    ;;
+  esac
+  case $lang in
+  zh) text=$zh below='' ;;
+  both) text=$zh below=$en ;;
+  *) text=$en below='' ;;
+  esac
+  [ "$omen" = bad ] || hint=''
+  # Without a changed hexagram the hint moves up, so no gap is left.
+  [ -n "$becomes" ] || { becomes=$hint && hint=''; }
+
+  # shellcheck disable=SC2086
+  set -- "${2:+${dim}commit $2$reset}" $lines
+  printf '\n'
+  row "$7" "$head"
+  row "$6" "$1"
+  row "$5" "$text"
+  row "$4" "$below"
+  row "$3" "$becomes"
+  row "$2" "$hint"
+  printf '\n'
+}
+
+# ---------------------------------------------------------------------------
+# Hook. It runs after the commit exists and always exits 0.
+# ---------------------------------------------------------------------------
+
+# after_commit <config|file>: which kind of hook called us.
+after_commit() {
+  exec 2>/dev/null </dev/null
+  case ${HEXCOMMIT:-} in
+  off | 0) exit 0 ;;
+  always) ;;
+  *) [ -t 1 ] || exit 0 ;; # CI, editors and GUIs stay quiet
+  esac
+
+  # Git runs this once per replayed commit. Nobody wants forty hexagrams.
+  dir=$(git rev-parse --git-dir) || exit 0
+  for busy in rebase-merge rebase-apply sequencer; do
+    [ ! -d "$dir/$busy" ] || exit 0
+  done
+
+  # Both kinds installed: the config hook already draws.
+  if [ "$1" = file ] && git config --get hook.hexcommit.command >/dev/null &&
+    has_config_hooks; then
+    exit 0
+  fi
+
+  hash=$(git rev-parse --verify --quiet HEAD) || exit 0
+  # Git dates have one-second resolution, so a quick amend can recreate the
+  # very same commit. The reflog then has the same hash twice in a row.
+  hint=amend
+  [ "$hash" != "$(git rev-parse --verify --quiet 'HEAD@{1}')" ] || hint=wait
+  load_settings
+  draw "$hash" '' $hint
+  exit 0
+}
+
+# ---------------------------------------------------------------------------
+# Install and uninstall
+# ---------------------------------------------------------------------------
+
+BEGIN='# >>> hexcommit >>>'
+END='# <<< hexcommit <<<'
+CREATED='# Created by hexcommit. Your own commands can go below.'
+CONFIG_COMMAND='if command -v git-hex >/dev/null 2>&1; then git-hex --hook config || :; fi'
+FILE_COMMAND='if command -v git-hex >/dev/null 2>&1; then git-hex --hook file || :; fi'
+
+# Hooks defined in Git config arrived in Git 2.54.
+has_config_hooks() {
+  # shellcheck disable=SC2046
+  set -- $(git version)
+  major=${3%%.*} minor=${3#*.}
+  minor=${minor%%[!0-9]*}
+  [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -ge 54 ]; }
+}
+
+in_repo() { git rev-parse --git-dir >/dev/null 2>&1; }
+
+# Succeeds if the shebang on stdin names a shell that can run our snippet.
+is_posix_shell() (
+  IFS= read -r line || exit 1
+  case $line in '#!'*) ;; *) exit 1 ;; esac
+  set -f
+  # shellcheck disable=SC2086
+  set -- ${line#??}
+  [ "${1##*/}" != env ] || shift
+  [ "${1:-}" != -S ] || shift
+  case ${1##*/} in
+  sh | bash | dash | ash | zsh | ksh | mksh) ;;
+  *) exit 1 ;;
+  esac
+)
+
+by_hand() {
+  cat >&2 <<EOF
+hexcommit: left your hooks alone: $1.
+To add hexcommit yourself, put this line in your post-commit hook:
+
+  $FILE_COMMAND
+
+EOF
+  exit 1
+}
+
+install_file_hook() {
+  if hooks_path=$(git config --get core.hooksPath); then
+    by_hand "core.hooksPath is set to '$hooks_path', so another tool manages them"
+  fi
+  hook=$(git rev-parse --git-path hooks/post-commit) || die 'cannot find the hooks folder'
+  hooks=${hook%/*}
+  [ ! -L "$hooks" ] || by_hand "$hooks is a symbolic link"
+
+  if [ ! -e "$hook" ] && [ ! -L "$hook" ]; then
+    mkdir -p "$hooks" || die "cannot create $hooks"
+    printf '#!/bin/sh\n%s\n%s\n%s\n%s\n' "$CREATED" "$BEGIN" "$FILE_COMMAND" "$END" >"$hook" &&
+      chmod +x "$hook" || die "cannot write $hook"
+    echo "hexcommit: created $hook"
+    return
+  fi
+
+  [ ! -L "$hook" ] || by_hand "$hook is a symbolic link"
+  [ -f "$hook" ] || by_hand "$hook is not a regular file"
+  if grep -qF "$BEGIN" "$hook"; then
+    echo "hexcommit: already installed in $hook"
+    return
+  fi
+  [ -x "$hook" ] || by_hand "$hook is not executable, so it is switched off"
+  is_posix_shell <"$hook" || by_hand "$hook is not a shell script"
+
+  # Right after the shebang, so an exit further down cannot skip it.
+  # cp -p first: the copy keeps the owner's permissions.
+  new=$hook.hexcommit.$$
+  if cp -p "$hook" "$new" &&
+    { head -n 1 "$hook" && printf '%s\n%s\n%s\n' "$BEGIN" "$FILE_COMMAND" "$END" &&
+      tail -n +2 "$hook"; } >"$new" && mv -f "$new" "$hook"; then
+    echo "hexcommit: added to your existing $hook"
+  else
+    rm -f "$new"
+    die "cannot update $hook, it is unchanged"
+  fi
+}
+
+uninstall_file_hook() {
+  hook=$(git rev-parse --git-path hooks/post-commit) || return 1
+  [ -f "$hook" ] && grep -qF "$BEGIN" "$hook" || return 1
+
+  # A lost end marker must not make us delete the rest of the file.
+  first=$(grep -nxF "$BEGIN" "$hook") last=$(grep -nxF "$END" "$hook")
+  first=${first%%:*} last=${last%%:*}
+  if [ -L "$hook" ] || [ "$last" != "$((${first:-0} + 2))" ]; then
+    die "the hexcommit lines in $hook were edited, please remove them by hand"
+  fi
+
+  new=$hook.hexcommit.$$
+  if cp -p "$hook" "$new" && sed "${first},${last}d" "$hook" >"$new"; then
+    if [ "$(cat "$new")" = "#!/bin/sh
+$CREATED" ]; then
+      rm -f "$new" "$hook" && echo "hexcommit: removed $hook"
+    else
+      mv -f "$new" "$hook" && echo "hexcommit: removed from $hook, the rest is untouched"
+    fi
+  else
+    rm -f "$new"
+    die "cannot update $hook, it is unchanged"
+  fi
+}
+
+install_config_hook() {
+  git config "$1" hook.hexcommit.command "$CONFIG_COMMAND" &&
+    git config "$1" --replace-all hook.hexcommit.event post-commit ||
+    die 'cannot write your Git config'
+}
+
+uninstall_config_hook() {
+  git config "$1" --get hook.hexcommit.command >/dev/null 2>&1 &&
+    git config "$1" --remove-section hook.hexcommit
+}
+
+install() {
+  if has_config_hooks; then
+    if [ "$1" = local ]; then
+      in_repo || die 'not in a Git repository'
+      install_config_hook --local
+      echo 'hexcommit: installed for this repository'
+    else
+      install_config_hook --global
+      echo 'hexcommit: installed for all your repositories'
+    fi
+  elif in_repo; then
+    install_file_hook
+  else
+    echo 'hexcommit: this Git is older than 2.54, so the hook is set up per repository.'
+    echo 'Run "git hex install" inside each repository that should have it.'
+  fi
+}
+
+uninstall() {
+  found=0
+  if in_repo; then
+    # A subshell, so that die only skips this step.
+    (uninstall_file_hook) && found=1
+    uninstall_config_hook --local && found=1 &&
+      echo 'hexcommit: removed from this repository'
+  fi
+  if [ "$1" = local ]; then
+    [ $found = 1 ] || echo 'hexcommit: not installed in this repository'
+    if git config --global --get hook.hexcommit.command >/dev/null; then
+      echo 'It is installed for all repositories. To switch it off in this one:'
+      echo '  git config hook.hexcommit.enabled false'
+    fi
+    return
+  fi
+
+  if uninstall_config_hook --global; then
+    echo 'hexcommit: removed from your global Git config'
+  else
+    echo 'hexcommit: hooks left in other repositories do nothing once git-hex is gone'
+  fi
+  # Only install.sh records a path. Copies from elsewhere are not ours to delete.
+  program=$(git config --global --get hexcommit.installpath)
+  git config --global --remove-section hexcommit 2>/dev/null
+  if [ -n "$program" ] && [ -f "$program" ] && grep -q '^# hexcommit - ' "$program"; then
+    rm -f "$program" && echo "hexcommit: deleted $program"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+
+main() {
+  opt_lang='' opt_style='' rev=''
+  case ${1:-} in
+  --hook) after_commit "${2:-config}" ;;
+  install | uninstall)
+    case $#${2:-} in
+    1) "$1" all ;;
+    2--local) "$1" local ;;
+    *) die "usage: git hex $1 [--local]" ;;
+    esac
+    return
+    ;;
+  esac
+
+  while [ $# -gt 0 ]; do
+    case $1 in
+    -h | --help) usage && return ;;
+    --version) echo "hexcommit $VERSION" && return ;;
+    --oneline) opt_style=oneline ;;
+    --lang)
+      [ $# -gt 1 ] || die '--lang needs zh, en or both'
+      opt_lang=$2
+      shift
+      ;;
+    --lang=*) opt_lang=${1#--lang=} ;;
+    -*) die "unknown option $1, see git hex -h" ;;
+    *)
+      [ -z "$rev" ] || die 'one commit at a time, please'
+      rev=$1
+      ;;
+    esac
+    shift
+  done
+  case $opt_lang in '' | zh | en | both) ;; *) die '--lang needs zh, en or both' ;; esac
+
+  in_repo || die 'not in a Git repository'
+  hash=$(git rev-parse --verify --quiet "${rev:-HEAD}^{commit}") ||
+    die "${rev:-HEAD} is not a commit here"
+  load_settings
+  draw "$hash" "$(git rev-parse --short "$hash")" none
+}
+
+main "$@"
+exit
+# end of hexcommit

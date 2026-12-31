@@ -1,0 +1,345 @@
+#!/bin/sh
+# Runs everything in a throwaway folder with its own HOME and Git config.
+#
+#   sh test/run.sh                       git-hex under /bin/sh
+#   TEST_SHELL=/bin/bash sh test/run.sh  git-hex under another shell, as sh
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' INT TERM
+
+passed=0 failed=0
+ok() {
+  if [ "$2" = "$3" ]; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+    printf 'FAIL %s\n  want: %s\n  got:  %s\n' "$1" "$2" "$3"
+  fi
+}
+has() {
+  case $3 in
+  *"$2"*) passed=$((passed + 1)) ;;
+  *)
+    failed=$((failed + 1))
+    printf 'FAIL %s\n  want text: %s\n  got: %s\n' "$1" "$2" "$3"
+    ;;
+  esac
+}
+
+# --- a clean world ----------------------------------------------------------
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE HEXCOMMIT HEXCOMMIT_BIN HEXCOMMIT_URL
+unset LC_CTYPE LC_MESSAGES LANG NO_COLOR
+export HOME="$tmp/home" GIT_CONFIG_GLOBAL="$tmp/home/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+export LC_ALL=en_US.UTF-8
+mkdir -p "$HOME" "$tmp/bin" "$tmp/old"
+: >"$GIT_CONFIG_GLOBAL"
+
+# git-hex as installed, under the shell being tested.
+ln -s "${TEST_SHELL:-/bin/sh}" "$tmp/sh"
+{ echo "#!$tmp/sh" && tail -n +2 "$root/git-hex"; } >"$tmp/bin/git-hex"
+chmod +x "$tmp/bin/git-hex"
+
+# A Git that claims to be old, so the file hook is tested on every machine.
+# It starts git-hex itself: the real Git would put its own folder first in PATH.
+real_git=$(command -v git)
+cat >"$tmp/old/git" <<EOF
+#!/bin/sh
+case \$1 in
+version) echo 'git version 2.47.3' ;;
+hex) shift && exec git-hex "\$@" ;;
+*) exec "$real_git" "\$@" ;;
+esac
+EOF
+chmod +x "$tmp/old/git"
+base_path=$PATH
+PATH=$tmp/old:$tmp/bin:$base_path
+
+# A commit at a chosen time, so its hash is always the same. The clock is a
+# file because commit mostly runs in $( ), where a variable would be lost.
+echo 1700000000 >"$tmp/clock"
+commit() {
+  now=$(($(cat "$tmp/clock") + 1))
+  echo $now >"$tmp/clock"
+  GIT_AUTHOR_DATE="$now +0000" GIT_COMMITTER_DATE="$now +0000" \
+    HEXCOMMIT=${show-always} git commit -q --allow-empty "$@" 2>&1
+}
+repo() {
+  rm -rf "$tmp/a repo"
+  git init -q "$tmp/a repo" 2>/dev/null
+  cd "$tmp/a repo" || exit 1
+  git checkout -q -b main
+}
+
+# --- casting and texts ------------------------------------------------------
+
+(
+  sed '/^main "\$@"$/,$d' "$root/git-hex" >"$tmp/lib.sh"
+  # shellcheck disable=SC1091
+  . "$tmp/lib.sh"
+
+  try() {
+    cast "$1"
+    ok "cast $1" "$2" "$lines > $primary > $changed"
+  }
+  # Three real commits, worked out by hand from the rules.
+  try 12c36a1 ' 0 1 2 1 1 2 > 47 > 58'
+  try 3d5afc9 ' 1 3 1 2 2 2 > 11 > 36'
+  try 063692f ' 0 1 1 2 2 1 > 18 > 26'
+  try fffff00 ' 3 3 3 3 3 3 > 1 > 2'
+  try 00000ff ' 0 0 0 0 0 0 > 2 > 1'
+  try 0000300 ' 0 0 0 0 0 0 > 2 > 1' # the last two bits do not count
+  try 053977a ' 0 1 1 2 1 2 > 48 > 5' # 000 001 010 011 100 101
+
+  # King Wen order: every number once, and each pair is the same figure
+  # upside down, or inverted when it is symmetrical.
+  flip() { echo $((($1 & 1) << 5 | ($1 & 2) << 3 | ($1 & 4) << 1 | ($1 & 8) >> 1 | ($1 & 16) >> 3 | ($1 & 32) >> 5)); }
+  i=0
+  while [ $i -lt 64 ]; do
+    king_wen $((i >> 3)) $((i & 7))
+    eval "figure_$number=$i"
+    i=$((i + 1))
+  done
+  i=1
+  while [ $i -lt 64 ]; do
+    eval "a=\${figure_$i:-none} b=\${figure_$((i + 1)):-none}"
+    want=$(flip "$a")
+    [ "$want" != "$a" ] || want=$((63 - a))
+    ok "King Wen pair $i" "$want" "$b"
+    i=$((i + 2))
+  done
+
+  i=1 bad=0 names='|'
+  while [ $i -le 64 ]; do
+    han='' name='' omen='' zh='' en=''
+    hexagram $i
+    ok "hexagram $i is complete" yes "$([ -n "$han" ] && [ -n "$name" ] && [ -n "$zh" ] && echo yes)"
+    case $omen in good | neutral) ;; bad) bad=$((bad + 1)) ;; *) ok "omen of $i" valid "$omen" ;; esac
+    ok "hexagram $i has ASCII English" '' "$(printf %s "$name$en" | LC_ALL=C tr -d ' -~')"
+    ok "hexagram $i fits 80 columns" yes "$([ ${#en} -le 66 ] && [ ${#en} -gt 0 ] && echo yes || echo "${#en}")"
+    # Bytes minus UTF-8 continuation bytes = characters; no char is over 2 wide.
+    chars=$(printf %s "$zh" | LC_ALL=C tr -d '\200-\277' | wc -c)
+    ok "hexagram $i fits 80 columns in Chinese" yes "$([ "$chars" -le 33 ] && echo yes || echo "$chars")"
+    case $names in *"|$han|"* | *"|$name|"*) ok "name of $i" unique "$han $name" ;; esac
+    names="$names$han|$name|"
+    i=$((i + 1))
+  done
+  ok 'number of bad omens' 12 $bad
+  ok 'first glyph' '䷀' "$(glyph 1)"
+  ok 'last glyph' '䷿' "$(glyph 64)"
+
+  for line in '#!/bin/sh' '#!/usr/bin/env bash' '#! /bin/dash -e' '#!/usr/bin/env -S zsh -f'; do
+    ok "shell: $line" yes "$(echo "$line" | is_posix_shell && echo yes || echo no)"
+  done
+  for line in '#!/usr/bin/env python3' '#!/usr/bin/fish' '#!/bin/csh' 'echo hi' '' '#!'; do
+    ok "not a shell: $line" no "$(echo "$line" | is_posix_shell && echo yes || echo no)"
+  done
+
+  echo "$passed $failed" >"$tmp/counts"
+)
+read -r passed failed <"$tmp/counts"
+
+# --- git hex ----------------------------------------------------------------
+
+cd "$tmp" || exit 1
+has 'outside a repository' 'not in a Git repository' "$(git hex 2>&1)"
+repo
+has 'no commits yet' 'HEAD is not a commit here' "$(git hex 2>&1)"
+commit -m one >/dev/null
+git tag -a v1 -m v1
+first=$(git rev-parse HEAD)
+ok 'default is HEAD' "$(git hex "$first")" "$(git hex)"
+ok 'annotated tag' "$(git hex)" "$(git hex v1)"
+has 'names the commit' "commit $(git rev-parse --short HEAD)" "$(git hex)"
+has 'no such commit' 'nope is not a commit here' "$(git hex nope 2>&1)"
+has 'unknown option' 'unknown option --nope' "$(git hex --nope 2>&1)"
+has 'bad language' 'zh, en or both' "$(git hex --lang fr 2>&1)"
+ok 'errors fail' 1 "$(git hex nope 2>/dev/null; echo $?)"
+ok 'success is 0' 0 "$(git hex >/dev/null; echo $?)"
+ok 'one line' 1 "$(git hex --oneline | wc -l | tr -d ' ')"
+has 'English by default' 'omen' "$(git hex)"
+has 'Chinese locale' '卦' "$(LC_ALL=zh_CN.UTF-8 git hex)"
+has '--lang wins over locale' '卦' "$(git hex --lang zh)"
+ok 'plain terminals get ASCII' '' "$(LC_ALL=C git hex | LC_ALL=C tr -d ' -~\n')"
+ok 'no colour in a pipe' '' "$(git hex | LC_ALL=C tr -dc '\033')"
+git config hexcommit.lang both
+has 'language setting' '卦' "$(git hex)"
+git config hexcommit.style oneline
+ok 'style setting' 1 "$(git hex | wc -l | tr -d ' ')"
+
+# --- the file hook, Git before 2.54 -----------------------------------------
+
+repo
+hook=.git/hooks/post-commit
+rm -rf .git/hooks
+has 'fresh install' 'created .git/hooks/post-commit' "$(git hex install)"
+has 'installing twice' 'already installed' "$(git hex install)"
+has 'shows after a commit' 'omen' "$(commit -m one)"
+ok 'quiet without a terminal' '' "$(show='' commit -m two)"
+ok 'HEXCOMMIT=off' '' "$(show=off commit -m three)"
+
+# Reroll until both kinds of omen have come up.
+seen_bad='' seen_other='' tries=0
+while [ $tries -lt 200 ] && { [ -z "$seen_bad" ] || [ -z "$seen_other" ]; }; do
+  out=$(commit --amend --no-edit)
+  case $out in *'bad omen'*) seen_bad=$out ;; *) seen_other=$out ;; esac
+  tries=$((tries + 1))
+done
+has 'bad omen offers amend' 'git commit --amend --no-edit' "$seen_bad"
+case $seen_other in *amend*) ok 'other omens stay quiet about it' '' "$seen_other" ;; esac
+
+tries=0
+while [ $tries -lt 200 ]; do
+  case $(commit --amend --no-edit) in *'bad omen'*) break ;; esac
+  tries=$((tries + 1))
+done
+echo $(($(cat "$tmp/clock") - 1)) >"$tmp/clock" # the same second again
+before=$(git rev-parse HEAD)
+out=$(commit --amend --no-edit)
+ok 'same second, same hash' "$before" "$(git rev-parse HEAD)"
+has 'says why nothing changed' 'Same second, same hash' "$out"
+
+git checkout -q -b side HEAD
+for n in 1 2 3; do echo $n >"$n" && git add "$n" && commit -m "s$n" >/dev/null; done
+git checkout -q main
+commit -m ahead >/dev/null
+git checkout -q side
+out=$(HEXCOMMIT=always git rebase main 2>&1)
+case $out in *omen*) ok 'quiet during rebase' '' "$out" ;; *) ok 'rebase works' "$(git rev-parse main)" "$(git merge-base main side)" ;; esac
+git checkout -q main
+out=$(HEXCOMMIT=always git cherry-pick side~2 side~1 side 2>&1)
+case $out in *omen*) ok 'quiet while picking several' '' "$out" ;; esac
+git worktree add -q "$tmp/tree" side 2>/dev/null
+has 'works in a worktree' 'omen' "$(cd "$tmp/tree" && commit -m w)"
+git worktree remove --force "$tmp/tree"
+
+mv "$tmp/bin/git-hex" "$tmp/gone"
+ok 'commits work without git-hex' ' 0' "$(commit -m gone) $?"
+printf '#!/bin/sh\nexit 3\n' >"$tmp/bin/git-hex" && chmod +x "$tmp/bin/git-hex"
+ok 'commits work with a broken git-hex' ' 0' "$(commit -m broken) $?"
+mv -f "$tmp/gone" "$tmp/bin/git-hex"
+
+has 'uninstall' 'removed .git/hooks/post-commit' "$(git hex uninstall --local)"
+ok 'the hook we created is gone' no "$([ -e $hook ] && echo yes || echo no)"
+has 'uninstalling twice' 'not installed' "$(git hex uninstall --local)"
+
+# --- hooks that were there first ---------------------------------------------
+
+theirs() {
+  rm -rf .git/hooks && mkdir .git/hooks
+  printf "$1" >$hook
+  chmod "${2:-755}" $hook
+  cp -p $hook "$tmp/theirs"
+}
+same() { cmp -s $hook "$tmp/theirs" && ls -l $hook "$tmp/theirs" | cut -c1-10 | uniq | wc -l | tr -d ' '; }
+
+theirs '#!/usr/bin/env bash\nset -e\necho mine >&2\nexit 0' 750
+has 'joins an existing hook' 'added to your existing' "$(git hex install)"
+out=$(commit -m both)
+has 'their hook still runs' 'mine' "$out"
+has 'ours runs too, despite exit 0' 'omen' "$out"
+has 'leaves the rest' 'the rest is untouched' "$(git hex uninstall --local)"
+ok 'restored byte for byte, same mode' 1 "$(same)"
+
+theirs '#!/usr/bin/env python3\nprint("hi")\n'
+has 'python hook' 'not a shell script' "$(git hex install 2>&1)"
+ok 'python hook untouched' 1 "$(same)"
+has 'shows how to do it by hand' 'git-hex --hook file' "$(git hex install 2>&1)"
+
+theirs '#!/bin/sh\necho off\n' 644
+has 'switched-off hook' 'not executable' "$(git hex install 2>&1)"
+ok 'switched-off hook untouched' 1 "$(same)"
+
+theirs '#!/bin/sh\necho linked\n'
+mv $hook tracked.sh && ln -s ../../tracked.sh $hook
+has 'linked hook' 'symbolic link' "$(git hex install 2>&1)"
+ok 'linked hook untouched' yes "$([ -L $hook ] && cmp -s $hook "$tmp/theirs" && echo yes)"
+rm tracked.sh $hook
+
+git config core.hooksPath .husky/_
+has 'husky and friends' 'another tool manages them' "$(git hex install 2>&1)"
+ok 'their folder untouched' no "$([ -e .husky ] && echo yes || echo no)"
+git config --unset core.hooksPath
+
+git hex install >/dev/null
+echo 'echo added later' >>$hook
+git hex uninstall --local >/dev/null
+has 'keeps lines added to our file' 'echo added later' "$(cat $hook)"
+
+rm -f $hook && git hex install >/dev/null
+grep -v '<<< hexcommit' $hook >"$tmp/edited" && echo 'echo precious' >>"$tmp/edited"
+cat "$tmp/edited" >$hook
+has 'refuses to guess after edits' 'remove them by hand' "$(git hex uninstall --local 2>&1)"
+has 'edited hook untouched' 'echo precious' "$(cat $hook)"
+
+# --- install.sh --------------------------------------------------------------
+
+repo
+rm -rf .git/hooks
+mv "$tmp/bin/git-hex" "$tmp/git-hex"
+out=$(HEXCOMMIT_BIN="$tmp/bin" HEXCOMMIT_URL="file://$root/git-hex" sh <"$root/install.sh" 2>&1)
+has 'piped installer' "installed $tmp/bin/git-hex" "$out"
+has 'piped installer adds the hook' 'created .git/hooks/post-commit' "$out"
+has 'installed command works' 'hexcommit 0' "$(git hex --version)"
+git config --global hexcommit.lang zh
+has 'full uninstall' "deleted $tmp/bin/git-hex" "$(git hex uninstall)"
+ok 'nothing left behind' 'no no ' "$([ -e "$tmp/bin/git-hex" ] && echo yes || echo no) $([ -e $hook ] && echo yes || echo no) $(cat "$GIT_CONFIG_GLOBAL")"
+
+out=$(HEXCOMMIT_BIN="$HOME/new bin" sh "$root/install.sh" 2>&1)
+has 'installer from a clone' "installed $HOME/new bin/git-hex" "$out"
+has 'mentions a missing PATH' 'not on your PATH' "$out"
+"$HOME/new bin/git-hex" uninstall >/dev/null
+
+head -n 300 "$root/git-hex" >"$tmp/half"
+out=$(HEXCOMMIT_BIN="$tmp/bin" HEXCOMMIT_URL="file://$tmp/half" sh <"$root/install.sh" 2>&1)
+has 'cut-off download' 'incomplete' "$out"
+ok 'cut-off download leaves nothing' '' "$(ls "$tmp/bin")"
+echo 'someone else' >"$tmp/bin/git-hex"
+out=$(HEXCOMMIT_BIN="$tmp/bin" sh "$root/install.sh" 2>&1)
+has 'foreign git-hex' 'leaving it alone' "$out"
+ok 'foreign git-hex untouched' 'someone else' "$(cat "$tmp/bin/git-hex")"
+mv -f "$tmp/git-hex" "$tmp/bin/git-hex"
+
+# --- the config hook, Git 2.54 and later --------------------------------------
+
+PATH=$tmp/bin:$base_path
+# shellcheck disable=SC2046
+set -- $(git version)
+minor=${3#*.}
+if [ "${3%%.*}" -gt 2 ] || [ "${minor%%[!0-9]*}" -ge 54 ]; then
+  repo
+  theirs '#!/usr/bin/env python3\nimport sys\nprint("snake", file=sys.stderr)\n'
+  has 'global install' 'all your repositories' "$(git hex install)"
+  git hex install >/dev/null
+  out=$(commit -m one)
+  has 'shows after a commit (config)' 'omen' "$out"
+  has 'their hook still runs (config)' 'snake' "$out"
+  ok 'their hook file is untouched' 1 "$(same)"
+  ok 'installing twice draws once' 1 "$(echo "$out" | grep -c omen)"
+
+  theirs '#!/bin/sh\n'
+  PATH=$tmp/old:$PATH git hex install >/dev/null
+  ok 'both kinds of hook draw once' 1 "$(commit -m two | grep -c omen)"
+  PATH=$tmp/old:$PATH git-hex uninstall --local >/dev/null
+
+  has 'local uninstall explains' 'hook.hexcommit.enabled false' "$(git hex uninstall --local)"
+  git config hook.hexcommit.enabled false
+  ok 'switched off in one repository' '' "$(commit -m three)"
+  git config --unset hook.hexcommit.enabled
+
+  has 'global uninstall' 'removed from your global Git config' "$(git hex uninstall)"
+  ok 'global config is clean' '' "$(cat "$GIT_CONFIG_GLOBAL")"
+  has 'local install' 'for this repository' "$(git hex install --local)"
+  has 'local install shows' 'omen' "$(commit -m four)"
+  git hex uninstall --local >/dev/null
+  ok 'local uninstall' '' "$(commit -m five)"
+else
+  echo "skip: config hooks need Git 2.54, this is $3"
+fi
+
+echo "$passed passed, $failed failed (git-hex under ${TEST_SHELL:-/bin/sh}, Git $3)"
+[ "$failed" -eq 0 ]
