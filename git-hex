@@ -5,19 +5,23 @@
 #
 # One POSIX sh file. Needs git and nothing else. Never touches the network.
 
-VERSION=0.1.0
+VERSION=0.2.0
 
 usage() {
   cat <<'EOF'
 Your commit hash is a hexagram. Bad omen? Amend your fate.
 
 usage: git hex [--oneline] [--lang zh|en|both] [<commit>]
+       git hex dex [<git log options>]
        git hex install [--local]
        git hex uninstall [--local]
 
   <commit>     any commit, branch or tag (default: HEAD)
   --oneline    print one line instead of the card
   --lang       zh, en or both (default: follow your locale)
+
+  dex          the hexagrams this repository has collected so far
+                 only yours: git hex dex --author=you
 
   install      show a hexagram after every commit
                  Git 2.54+: all repositories, through your global Git config
@@ -365,7 +369,7 @@ row() {
   printf '\n'
 }
 
-# draw <hash> <short hash or empty> <hint: none|amend|wait>
+# draw <hash> <short hash or empty> <hint: none|amend|wait> [<note>]
 draw() {
   cast "$1"
   becomes=''
@@ -426,7 +430,7 @@ draw() {
   [ -n "$becomes" ] || { becomes=$hint && hint=''; }
 
   # shellcheck disable=SC2086
-  set -- "${2:+${dim}commit $2$reset}" $lines
+  set -- "${4:-${2:+${dim}commit $2$reset}}" $lines
   printf '\n'
   row "$7" "$head"
   row "$6" "$1"
@@ -435,6 +439,127 @@ draw() {
   row "$3" "$becomes"
   row "$2" "$hint"
   printf '\n'
+}
+
+# ---------------------------------------------------------------------------
+# The dex: which of the 64 a history has drawn
+# ---------------------------------------------------------------------------
+
+# tally [<number>]: reads hashes, prints the total and then 64 counts.
+# Given a number, stops and prints nothing as soon as that hexagram turns up,
+# which takes about 64 commits, however long the history is.
+tally() {
+  table='' i=0
+  while [ $i -lt 64 ]; do
+    king_wen $((i >> 3)) $((i & 7))
+    table="$table $number"
+    i=$((i + 1))
+  done
+  # The same casting as cast(), in awk, for the sake of long histories.
+  awk -v table="$table" -v stop="${1:-0}" '
+    BEGIN {
+      split(table, king)
+      split("0 1 1 2 1 2 2 3", ones)
+      for (i = 0; i < 16; i++) digit[substr("0123456789abcdef", i + 1, 1)] = i
+    }
+    /^[0-9a-f]+$/ {
+      bits = 0
+      for (i = 1; i <= 5; i++) bits = bits * 16 + digit[substr($0, i, 1)]
+      bits = int(bits / 4)
+      figure = 0
+      for (place = 32768; place >= 1; place /= 8)
+        figure = figure * 2 + ones[int(bits / place) % 8 + 1] % 2
+      drawn = king[figure + 1]
+      if (drawn == stop) { seen = 1; exit }
+      count[drawn]++
+      total++
+    }
+    END {
+      if (seen) exit
+      printf "%d", total
+      for (i = 1; i <= 64; i++) printf " %d", count[i]
+      print ""
+    }'
+}
+
+hashes() { git log --no-show-signature -s --format=%H "$@"; }
+
+# first_time <number>: is it new to this history? Sets collected if so.
+first_time() {
+  # shellcheck disable=SC2046
+  set -- $(hashes --skip=1 | tally "$1")
+  [ $# = 65 ] || return 1
+  shift
+  collected=1
+  for count in "$@"; do
+    [ "$count" = 0 ] || collected=$((collected + 1))
+  done
+}
+
+dex() {
+  load_settings
+  # shellcheck disable=SC2046
+  set -- $(hashes "$@" | tally)
+  total=${1:-0}
+  [ "$total" -gt 0 ] || die 'no commits to look at'
+  shift
+
+  i=0 collected=0 bad=0 most=0 grid=''
+  for count in "$@"; do
+    i=$((i + 1))
+    hexagram $i
+    # Two columns per Chinese character; shells count characters or bytes.
+    case ${#han} in 1 | 3) cell="$han  " ;; *) cell=$han ;; esac
+    [ $utf8 = 1 ] || cell='[x] '
+    if [ "$count" = 0 ]; then
+      color=$dim cell='??  '
+      [ $utf8 = 1 ] || cell='[ ] '
+    else
+      collected=$((collected + 1))
+      case $omen in good) color=$green ;; bad) color=$red ;; *) color=$cyan ;; esac
+      [ $omen != bad ] || bad=$((bad + count))
+      [ "$count" -le $most ] || { most=$count && favourite=$i; }
+    fi
+    [ $i -gt 9 ] && pad='' || pad=' '
+    grid="$grid  $pad$color$i $cell$reset"
+    [ $((i % 8)) != 0 ] || grid="$grid
+"
+  done
+
+  # Drawing the last few takes the longest: 64/m commits for each m missing.
+  missing=$((64 - collected)) wait=0
+  while [ $missing -gt 0 ]; do
+    wait=$((wait + 6400 / missing))
+    missing=$((missing - 1))
+  done
+  wait=$(((wait + 50) / 100))
+  rate=$(((bad * 100 + total / 2) / total))
+  title "$favourite"
+
+  case $lang in
+  zh | both)
+    printf '\n  %s六十四卦图鉴 %s 已集齐 %s/64%s\n\n%s\n' "$bold" "$dot" $collected "$reset" "$grid"
+    printf '  提交总数   %s\n' "$total"
+    printf '  最常抽到   %s，%s 次\n' "$label" $most
+    printf '  凶卦比例   %s%%（平均 19%%）\n' $rate
+    if [ $collected = 64 ]; then
+      printf '  集齐全部   已达成。命运没有什么可给你看的了\n\n'
+    else
+      printf '  集齐全部   按概率还要大约 %s 次提交\n\n' $wait
+    fi
+    ;;
+  *)
+    printf '\n  %sHexagram dex %s %s of 64 collected%s\n\n%s\n' "$bold" "$dot" $collected "$reset" "$grid"
+    printf '  Commits       %s\n' "$total"
+    printf '  Most drawn    %s, %s times\n' "$label" $most
+    printf '  Bad omens     %s%% (19%% is average)\n' $rate
+    if [ $collected = 64 ]; then
+      printf '  Completion    Done. Fate has nothing left to show you\n\n'
+    else
+      printf '  Completion    about %s more commits, if fate is fair\n\n' $wait
+    fi
+    ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -468,7 +593,15 @@ after_commit() {
   hint=amend
   [ "$hash" != "$(git rev-parse --verify --quiet 'HEAD@{1}')" ] || hint=wait
   load_settings
-  draw "$hash" '' $hint
+  note=''
+  cast "$hash"
+  if [ "$style" != oneline ] && first_time "$primary"; then
+    case $lang in
+    zh | both) note="${yellow}图鉴新增 $dot 已集齐 $collected/64$reset" ;;
+    *) note="${yellow}New in your dex $dot $collected of 64$reset" ;;
+    esac
+  fi
+  draw "$hash" '' $hint "$note"
   exit 0
 }
 
@@ -653,6 +786,12 @@ main() {
     2--local) "$1" local ;;
     *) die "usage: git hex $1 [--local]" ;;
     esac
+    return
+    ;;
+  dex)
+    shift
+    in_repo || die 'not in a Git repository'
+    dex "$@"
     return
     ;;
   esac

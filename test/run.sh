@@ -95,6 +95,29 @@ repo() {
   try 0000300 ' 0 0 0 0 0 0 > 2 > 1' # the last two bits do not count
   try 053977a ' 0 1 1 2 1 2 > 48 > 5' # 000 001 010 011 100 101
 
+  # The famous commits in the README.
+  try 1da177e4c3f4 ' 0 3 2 1 0 2 > 40 > 17'
+  try e83c5163316f ' 3 1 0 2 2 1 > 41 > 18'
+  try 4405b78d6059 ' 1 1 0 0 1 2 > 60 > 43'
+  try 9d7895c567e8 ' 1 3 1 3 1 1 > 1 > 37'
+  try 4817504d069b ' 1 1 0 1 2 2 > 54 > 34'
+  try 96db9023b881 ' 1 2 2 2 2 2 > 24 > 24'
+  try cf44e4b7f5df ' 2 2 2 1 1 2 > 45 > 45'
+
+  # tally() repeats the casting in awk, so the two must agree.
+  i=1
+  while [ $i -le 30 ]; do
+    h=$(printf '%05x' $((i * 34603 % 1048576)))
+    cast "$h"
+    # shellcheck disable=SC2046
+    set -- $(echo "$h" | tally)
+    ok "tally counts one for $h" 1 "$1"
+    shift "$primary"
+    ok "tally agrees with cast on $h" 1 "$1"
+    ok "tally stops at $h" '' "$(echo "$h" | tally "$primary")"
+    i=$((i + 1))
+  done
+
   # King Wen order: every number once, and each pair is the same figure
   # upside down, or inverted when it is symmetrical.
   flip() { echo $((($1 & 1) << 5 | ($1 & 2) << 3 | ($1 & 4) << 1 | ($1 & 8) >> 1 | ($1 & 16) >> 3 | ($1 & 32) >> 5)); }
@@ -171,6 +194,26 @@ has 'language setting' '卦' "$(git hex)"
 git config hexcommit.style oneline
 ok 'style setting' 1 "$(git hex | wc -l | tr -d ' ')"
 
+# --- git hex dex -------------------------------------------------------------
+
+repo
+has 'dex without commits' 'no commits to look at' "$(git hex dex 2>&1)"
+drawn='|' n=0
+while [ $n -lt 12 ]; do
+  commit -m $n >/dev/null
+  drawn="$drawn$(git hex --oneline | cut -d' ' -f2)|"
+  n=$((n + 1))
+done
+unique=$(echo "$drawn" | tr '|' '\n' | grep '#' | sort -u | wc -l | tr -d ' ')
+out=$(git hex dex)
+has 'dex counts what was drawn' "$unique of 64 collected" "$out"
+has 'dex counts the commits' 'Commits       12' "$out"
+has 'dex knows the time left' 'more commits, if fate is fair' "$out"
+has 'dex takes git log options' 'no commits to look at' "$(git hex dex --author=nobody 2>&1)"
+has 'dex limits the history' 'Commits       5' "$(git hex dex -n 5)"
+has 'dex in Chinese' "已集齐 $unique/64" "$(LC_ALL=zh_CN.UTF-8 git hex dex 2>/dev/null)"
+ok 'dex on plain terminals' '' "$(LC_ALL=C git hex dex | LC_ALL=C tr -d ' -~\n')"
+
 # --- the file hook, Git before 2.54 -----------------------------------------
 
 repo
@@ -178,7 +221,21 @@ hook=.git/hooks/post-commit
 rm -rf .git/hooks
 has 'fresh install' 'created .git/hooks/post-commit' "$(git hex install)"
 has 'installing twice' 'already installed' "$(git hex install)"
-has 'shows after a commit' 'omen' "$(commit -m one)"
+out=$(commit -m one)
+has 'shows after a commit' 'omen' "$out"
+has 'the first one is new' 'New in your dex · 1 of 64' "$out"
+figure() { git hex --oneline "$@" | cut -d' ' -f2; }
+n=0 again='' # until a hexagram comes up a second time
+while [ $n -lt 60 ] && [ -z "$again" ]; do
+  out=$(commit -m "again $n")
+  git log --skip=1 --format=%H >"$tmp/before"
+  while read -r h; do
+    [ "$(figure "$h")" != "$(figure)" ] || { again=$out && break; }
+  done <"$tmp/before"
+  n=$((n + 1))
+done
+has 'a repeated hexagram shows' 'omen' "$again"
+case $again in *'New in your dex'*) ok 'a repeat is not new' '' "$again" ;; esac
 ok 'quiet without a terminal' '' "$(show='' commit -m two)"
 ok 'HEXCOMMIT=off' '' "$(show=off commit -m three)"
 
