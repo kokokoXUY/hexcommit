@@ -164,7 +164,10 @@ def render(lang, target):
         screen = screen + [prompt + command] + output
         show(screen + [prompt], 3600)
         print("\n".join(re.sub(r"\x1b\[\d*m", "", line) for line in screen[-len(output):]))
-    times[-1] = 5000
+    times[-1] = 4000
+    # Where GIFs do not play by themselves, the first frame is all people see.
+    frames.insert(0, frames[-1])
+    times.insert(0, 1500)
 
     # One shared palette from the richest frame, so colours never flicker.
     palette = frames[-1].quantize(64, dither=Image.Dither.NONE)
