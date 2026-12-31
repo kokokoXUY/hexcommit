@@ -1,0 +1,21 @@
+name: HexCommit
+description: Casts an I Ching hexagram for every pull request. Bad omen? Push again.
+author: kokokoXUY
+branding:
+  icon: menu
+  color: red
+inputs:
+  lang:
+    description: Language of the comment, one of en, zh or both
+    default: en
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sh "$GITHUB_ACTION_PATH/action.sh"
+      env:
+        HEX_LANG: ${{ inputs.lang }}
+        HEX_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        HEX_PR: ${{ github.event.pull_request.number }}
+        HEX_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
