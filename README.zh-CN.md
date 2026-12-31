@@ -41,7 +41,14 @@ curl -fsSL https://raw.githubusercontent.com/kokokoXUY/hexcommit/main/install.sh
 
 ## 安装
 
-上面的命令会把 `git-hex` 放进 `~/.local/bin`，并设置好 hook。想先看代码再装：
+上面的命令会把 `git-hex` 放进 `~/.local/bin`（Windows 上是 `~/bin`），并设置好 hook。
+Linux、macOS 和 Windows 的 Git Bash 都能用。如果你用 PowerShell 或 cmd，就让 Git 来运行它：
+
+```sh
+git -c alias.get="!curl -fsSL https://raw.githubusercontent.com/kokokoXUY/hexcommit/main/install.sh | sh" get
+```
+
+想先看代码再装：
 
 ```sh
 git clone https://github.com/kokokoXUY/hexcommit
@@ -51,15 +58,13 @@ sh hexcommit/install.sh
 | 你的 Git | 生效范围 |
 |---|---|
 | 2.54 及以上 | 所有仓库，通过全局 Git 配置生效 |
-| 更早的版本 | 当前仓库。想在哪个仓库用，就在哪里运行 `git hex install` |
+| 更早的版本 | 当前仓库。其他仓库里再运行一次 `git hex install`，或者用 `git hex install ~/code` 一次装好整个文件夹 |
 
 卸载，连程序一起删除：
 
 ```sh
 git hex uninstall
 ```
-
-支持 Linux 和 macOS。Windows 上用 Git Bash 应该可以，但还没有人测过。
 
 ### 不会动坏你已有的 hook
 

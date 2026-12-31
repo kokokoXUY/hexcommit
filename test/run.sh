@@ -28,6 +28,14 @@ has() {
   esac
 }
 
+# Git for Windows has no real symbolic links or executable bits, and programs
+# from outside its shell want C:/ paths.
+case $(uname -s) in
+*_NT*) windows=1 && native() { cygpath -m "$1"; } ;;
+*) windows='' && native() { printf '%s\n' "$1"; } ;;
+esac
+url() { case $1 in /*) echo "file://$1" ;; *) echo "file:///$1" ;; esac; }
+
 # --- a clean world ----------------------------------------------------------
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE HEXCOMMIT HEXCOMMIT_BIN HEXCOMMIT_URL
@@ -40,8 +48,12 @@ mkdir -p "$HOME" "$tmp/bin" "$tmp/old"
 : >"$GIT_CONFIG_GLOBAL"
 
 # git-hex as installed, under the shell being tested.
-ln -s "${TEST_SHELL:-/bin/sh}" "$tmp/sh"
-{ echo "#!$tmp/sh" && tail -n +2 "$root/git-hex"; } >"$tmp/bin/git-hex"
+if [ -n "$windows" ]; then
+  cp "$root/git-hex" "$tmp/bin/git-hex"
+else
+  ln -s "${TEST_SHELL:-/bin/sh}" "$tmp/sh"
+  { echo "#!$tmp/sh" && tail -n +2 "$root/git-hex"; } >"$tmp/bin/git-hex"
+fi
 chmod +x "$tmp/bin/git-hex"
 
 # A Git that claims to be old, so the file hook is tested on every machine.
@@ -188,7 +200,25 @@ has 'English by default' 'omen' "$(git hex)"
 has 'Chinese locale' '卦' "$(LC_ALL=zh_CN.UTF-8 git hex)"
 has '--lang wins over locale' '卦' "$(git hex --lang zh)"
 ok 'plain terminals get ASCII' '' "$(LC_ALL=C git hex | LC_ALL=C tr -d ' -~\n')"
-ok 'no colour in a pipe' '' "$(git hex | LC_ALL=C tr -dc '\033')"
+escapes() { git hex | LC_ALL=C tr -dc '\033' | wc -c | tr -d ' '; }
+ok 'no colour in a pipe' 0 "$(escapes)"
+git config color.ui always
+ok 'color.ui' yes "$([ "$(escapes)" -gt 0 ] && echo yes)"
+ok 'NO_COLOR' 0 "$(NO_COLOR=1 escapes)"
+git config color.hexcommit false
+ok 'color.hexcommit wins over color.ui' 0 "$(escapes)"
+git config color.hexcommit always && git config color.ui never
+ok 'and the other way round' yes "$([ "$(escapes)" -gt 0 ] && echo yes)"
+git config --remove-section color
+
+# PowerShell and cmd set no locale, so Windows is asked for its language.
+bare() { (unset LC_ALL && PATH=$tmp/fake:$PATH && export MSYSTEM="$1" && git hex); }
+mkdir "$tmp/fake"
+printf '#!/bin/sh\n[ "$1" = -uU ] && echo zh_CN.UTF-8\n' >"$tmp/fake/locale" && chmod +x "$tmp/fake/locale"
+has 'no locale, Chinese Windows' '卦' "$(bare MINGW64)"
+echo 'echo de_DE.UTF-8' >"$tmp/fake/locale"
+has 'no locale, any other Windows' '━━━' "$(bare MINGW64)"
+[ -n "$windows" ] || ok 'no locale elsewhere means ASCII' '' "$(bare '' | LC_ALL=C tr -d ' -~\n')"
 git config hexcommit.lang both
 has 'language setting' '卦' "$(git hex)"
 git config hexcommit.style oneline
@@ -307,15 +337,17 @@ has 'python hook' 'not a shell script' "$(git hex install 2>&1)"
 ok 'python hook untouched' 1 "$(same)"
 has 'shows how to do it by hand' 'git-hex --hook file' "$(git hex install 2>&1)"
 
-theirs '#!/bin/sh\necho off\n' 644
-has 'switched-off hook' 'not executable' "$(git hex install 2>&1)"
-ok 'switched-off hook untouched' 1 "$(same)"
+if [ -z "$windows" ]; then
+  theirs '#!/bin/sh\necho off\n' 644
+  has 'switched-off hook' 'not executable' "$(git hex install 2>&1)"
+  ok 'switched-off hook untouched' 1 "$(same)"
 
-theirs '#!/bin/sh\necho linked\n'
-mv $hook tracked.sh && ln -s ../../tracked.sh $hook
-has 'linked hook' 'symbolic link' "$(git hex install 2>&1)"
-ok 'linked hook untouched' yes "$([ -L $hook ] && cmp -s $hook "$tmp/theirs" && echo yes)"
-rm tracked.sh $hook
+  theirs '#!/bin/sh\necho linked\n'
+  mv $hook tracked.sh && ln -s ../../tracked.sh $hook
+  has 'linked hook' 'symbolic link' "$(git hex install 2>&1)"
+  ok 'linked hook untouched' yes "$([ -L $hook ] && cmp -s $hook "$tmp/theirs" && echo yes)"
+  rm tracked.sh $hook
+fi
 
 git config core.hooksPath .husky/_
 has 'husky and friends' 'another tool manages them' "$(git hex install 2>&1)"
@@ -333,26 +365,58 @@ cat "$tmp/edited" >$hook
 has 'refuses to guess after edits' 'remove them by hand' "$(git hex uninstall --local 2>&1)"
 has 'edited hook untouched' 'echo precious' "$(cat $hook)"
 
+# --- a folder full of repositories --------------------------------------------
+
+folders() {
+  rm -rf "$tmp/code"
+  for r in one 'two words' deep/er/three .hidden/four node_modules/five; do
+    git init -q "$tmp/code/$r" 2>/dev/null && rm -rf "$tmp/code/$r/.git/hooks"
+  done
+  git init -q "$tmp/code/husky" 2>/dev/null && git -C "$tmp/code/husky" config core.hooksPath .husky
+  mkdir "$tmp/empty"
+}
+folders
+out=$(cd "$tmp" && git hex install code)
+has 'a folder: how many' 'set up in 3 of 4 repositories' "$out"
+has 'a folder: a name with a space' 'code/two words: created .git/hooks/post-commit' "$out"
+has 'a folder: says what it left alone' 'code/husky: left your hooks alone' "$out"
+ok 'a folder: hooks are there' 3 "$(find "$tmp/code" -name post-commit | wc -l | tr -d ' ')"
+has 'a folder: twice' 'one: already installed' "$(git hex install "$tmp/code")"
+cd "$tmp/code/deep/er/three" && has 'a folder: it works' 'omen' "$(commit -m one)"
+cd "$tmp" || exit 1
+has 'a folder: uninstall' 'one: removed .git/hooks/post-commit' "$(git hex uninstall "$tmp/code")"
+ok 'a folder: all hooks are gone' '' "$(find "$tmp/code" -name post-commit)"
+has 'the repository itself counts' 'set up in 1 of 1' "$(git hex install "$tmp/code/one")"
+has 'a folder without repositories' 'no Git repositories' "$(git hex install "$tmp/empty" 2>&1)"
+has 'no such folder' 'is not a folder' "$(git hex install "$tmp/code" "$tmp/nope" 2>&1)"
+ok 'and then nothing is installed' no "$([ -e "$tmp/code/deep/er/three/.git/hooks/post-commit" ] && echo yes || echo no)"
+for wrong in --all '' ; do has "install '$wrong'" 'usage: git hex install' "$(git hex install "$wrong" 2>&1)"; done
+rm -rf "$tmp/empty"
+
 # --- install.sh --------------------------------------------------------------
 
 repo
 rm -rf .git/hooks
 mv "$tmp/bin/git-hex" "$tmp/git-hex"
-out=$(HEXCOMMIT_BIN="$tmp/bin" HEXCOMMIT_URL="file://$root/git-hex" sh <"$root/install.sh" 2>&1)
+out=$(HEXCOMMIT_BIN="$tmp/bin" HEXCOMMIT_URL=$(url "$(native "$root/git-hex")") sh <"$root/install.sh" 2>&1)
 has 'piped installer' "installed $tmp/bin/git-hex" "$out"
 has 'piped installer adds the hook' 'created .git/hooks/post-commit' "$out"
 has 'installed command works' 'hexcommit 0' "$(git hex --version)"
 git config --global hexcommit.lang zh
-has 'full uninstall' "deleted $tmp/bin/git-hex" "$(git hex uninstall)"
+has 'full uninstall' "deleted $(native "$tmp/bin/git-hex")" "$(git hex uninstall)"
 ok 'nothing left behind' 'no no ' "$([ -e "$tmp/bin/git-hex" ] && echo yes || echo no) $([ -e $hook ] && echo yes || echo no) $(cat "$GIT_CONFIG_GLOBAL")"
 
 out=$(HEXCOMMIT_BIN="$HOME/new bin" sh "$root/install.sh" 2>&1)
 has 'installer from a clone' "installed $HOME/new bin/git-hex" "$out"
 has 'mentions a missing PATH' 'not on your PATH' "$out"
 "$HOME/new bin/git-hex" uninstall >/dev/null
+out=$(sh "$root/install.sh" 2>&1)
+case $windows in 1) home_bin=$HOME/bin ;; *) home_bin=$HOME/.local/bin ;; esac
+has 'the usual folder' "installed $home_bin/git-hex" "$out"
+"$home_bin/git-hex" uninstall >/dev/null
 
 head -n 300 "$root/git-hex" >"$tmp/half"
-out=$(HEXCOMMIT_BIN="$tmp/bin" HEXCOMMIT_URL="file://$tmp/half" sh <"$root/install.sh" 2>&1)
+out=$(HEXCOMMIT_BIN="$tmp/bin" HEXCOMMIT_URL=$(url "$(native "$tmp/half")") sh <"$root/install.sh" 2>&1)
 has 'cut-off download' 'incomplete' "$out"
 ok 'cut-off download leaves nothing' '' "$(ls "$tmp/bin")"
 echo 'someone else' >"$tmp/bin/git-hex"
@@ -371,6 +435,8 @@ if [ "${3%%.*}" -gt 2 ] || [ "${minor%%[!0-9]*}" -ge 54 ]; then
   repo
   theirs '#!/usr/bin/env python3\nimport sys\nprint("snake", file=sys.stderr)\n'
   has 'global install' 'all your repositories' "$(git hex install)"
+  ok 'the command is stored as written' "$(sed -n "s/^CONFIG_COMMAND='\(.*\)'$/\1/p" "$root/git-hex")" \
+    "$(git config --global hook.hexcommit.command)"
   git hex install >/dev/null
   out=$(commit -m one)
   has 'shows after a commit (config)' 'omen' "$out"
@@ -394,6 +460,11 @@ if [ "${3%%.*}" -gt 2 ] || [ "${minor%%[!0-9]*}" -ge 54 ]; then
   has 'local install shows' 'omen' "$(commit -m four)"
   git hex uninstall --local >/dev/null
   ok 'local uninstall' '' "$(commit -m five)"
+
+  folders
+  has 'a folder (config)' 'set up in 4 of 4 repositories' "$(git hex install "$tmp/code")"
+  ok 'a folder leaves the global config alone' '' "$(cat "$GIT_CONFIG_GLOBAL")"
+  cd "$tmp/code/husky" && has 'works next to husky (config)' 'omen' "$(commit -m one)"
 else
   echo "skip: config hooks need Git 2.54, this is $3"
 fi

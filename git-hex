@@ -5,7 +5,7 @@
 #
 # One POSIX sh file. Needs git and nothing else. Never touches the network.
 
-VERSION=0.2.0
+VERSION=0.3.0
 
 usage() {
   cat <<'EOF'
@@ -13,8 +13,8 @@ Your commit hash is a hexagram. Bad omen? Amend your fate.
 
 usage: git hex [--oneline] [--lang zh|en|both] [<commit>]
        git hex dex [<git log options>]
-       git hex install [--local]
-       git hex uninstall [--local]
+       git hex install [--local | <folder>...]
+       git hex uninstall [--local | <folder>...]
 
   <commit>     any commit, branch or tag (default: HEAD)
   --oneline    print one line instead of the card
@@ -28,6 +28,8 @@ usage: git hex [--oneline] [--lang zh|en|both] [<commit>]
                  older Git: this repository, through .git/hooks/post-commit
   uninstall    remove the hook and hexcommit itself
   --local      only this repository; uninstall keeps the git hex command
+  <folder>     every repository inside it, for example: git hex install ~/code
+                 skips hidden folders and node_modules
 
 settings:
   git config --global hexcommit.lang  zh|en|both
@@ -298,17 +300,22 @@ cast() {
 # ---------------------------------------------------------------------------
 
 load_settings() {
-  lang=${opt_lang:-} style=${opt_style:-}
+  lang=${opt_lang:-} style=${opt_style:-} colour='' colour_ui=auto
   while read -r key value; do
     case $key in
     hexcommit.lang) [ -n "${opt_lang:-}" ] || lang=$value ;;
     hexcommit.style) [ -n "${opt_style:-}" ] || style=$value ;;
+    color.hexcommit) colour=${value:-auto} ;;
+    color.ui) colour_ui=${value:-auto} ;;
     esac
   done <<EOF
-$(git config --get-regexp '^hexcommit\.' 2>/dev/null)
+$(git config --get-regexp '^(hexcommit\.|color\.(ui|hexcommit)$)' 2>/dev/null)
 EOF
 
-  case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in
+  letters=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
+  # PowerShell and cmd set no locale. What Git runs there prints UTF-8 anyway.
+  [ -n "$letters" ] || [ -z "${MSYSTEM:-}" ] || letters=UTF-8
+  case $letters in
   *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) utf8=1 ;;
   *) utf8=0 ;;
   esac
@@ -317,17 +324,23 @@ EOF
   en) ;;
   *)
     lang=en
-    case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+    words=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
+    # There the language is the one Windows itself is shown in.
+    [ -n "$words" ] || [ -z "${MSYSTEM:-}" ] || words=$(locale -uU 2>/dev/null)
+    case $words in
     zh*) [ $utf8 = 0 ] || lang=zh ;;
     esac
     ;;
   esac
 
   red='' green='' cyan='' yellow='' bold='' dim='' reset=''
-  tty=false
-  [ ! -t 1 ] || tty=true
-  if [ -z "${NO_COLOR:-}" ] &&
-    [ "$(git config --get-colorbool color.hexcommit $tty 2>/dev/null)" = true ]; then
+  # What git config --get-colorbool does, without starting Git once more.
+  case ${colour:-$colour_ui} in
+  [Aa]lways) colour=1 ;;
+  [Nn]ever | [Ff]alse | [Nn]o | [Oo]ff | 0) colour=0 ;;
+  *) [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && colour=1 || colour=0 ;;
+  esac
+  if [ -z "${NO_COLOR:-}" ] && [ $colour = 1 ]; then
     esc=$(printf '\033')
     red="$esc[31m" green="$esc[32m" cyan="$esc[36m" yellow="$esc[33m"
     bold="$esc[1m" dim="$esc[2m" reset="$esc[0m"
@@ -575,8 +588,15 @@ after_commit() {
   *) [ -t 1 ] || exit 0 ;; # CI, editors and GUIs stay quiet
   esac
 
+  # One call for all three, because starting a program is slow on Windows.
+  # After the very first commit there is no HEAD@{1}, and before stays empty.
+  dir='' hash='' before=''
+  { IFS= read -r dir && read -r hash && read -r before; } <<EOF
+$(git rev-parse --git-dir HEAD 'HEAD@{1}')
+EOF
+  [ -n "$hash" ] || exit 0
+
   # Git runs this once per replayed commit. Nobody wants forty hexagrams.
-  dir=$(git rev-parse --git-dir) || exit 0
   for busy in rebase-merge rebase-apply sequencer; do
     [ ! -d "$dir/$busy" ] || exit 0
   done
@@ -587,11 +607,10 @@ after_commit() {
     exit 0
   fi
 
-  hash=$(git rev-parse --verify --quiet HEAD) || exit 0
   # Git dates have one-second resolution, so a quick amend can recreate the
   # very same commit. The reflog then has the same hash twice in a row.
   hint=amend
-  [ "$hash" != "$(git rev-parse --verify --quiet 'HEAD@{1}')" ] || hint=wait
+  [ "$hash" != "$before" ] || hint=wait
   load_settings
   note=''
   cast "$hash"
@@ -716,7 +735,9 @@ $CREATED" ]; then
 }
 
 install_config_hook() {
-  git config "$1" hook.hexcommit.command "$CONFIG_COMMAND" &&
+  # Without these two, Git Bash may rewrite the /dev/null in the command.
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+    git config "$1" hook.hexcommit.command "$CONFIG_COMMAND" &&
     git config "$1" --replace-all hook.hexcommit.event post-commit ||
     die 'cannot write your Git config'
 }
@@ -740,7 +761,7 @@ install() {
     install_file_hook
   else
     echo 'hexcommit: this Git is older than 2.54, so the hook is set up per repository.'
-    echo 'Run "git hex install" inside each repository that should have it.'
+    echo 'Run "git hex install" inside a repository, or for all in a folder: git hex install ~/code'
   fi
 }
 
@@ -774,6 +795,30 @@ uninstall() {
   fi
 }
 
+# in_folders <install|uninstall> <folder>...: each repository inside them.
+in_folders() {
+  action=$1 all=0 good=0
+  shift
+  for folder in "$@"; do
+    [ -d "$folder" ] || die "$folder is not a folder"
+  done
+  unset GIT_DIR GIT_WORK_TREE
+  while IFS= read -r repo; do
+    [ -n "$repo" ] || continue
+    all=$((all + 1)) repo=${repo%/.git}
+    # In a subshell, so a hook we must not touch only skips that repository.
+    said=$(CDPATH='' cd -- "$repo" && "$action" local 2>&1 </dev/null) && good=$((good + 1))
+    said=${said%%
+*}
+    printf '%s: %s\n' "$repo" "${said#hexcommit: }"
+  done <<EOF
+$(find "$@" -mindepth 1 -type d \( -name .git -prune -print -o \
+    \( -name '.*' -o -name node_modules \) -prune \) 2>/dev/null | sort)
+EOF
+  [ $all -gt 0 ] || die "no Git repositories in $*"
+  [ "$action" = uninstall ] || echo "hexcommit: set up in $good of $all repositories"
+}
+
 # ---------------------------------------------------------------------------
 
 main() {
@@ -781,10 +826,13 @@ main() {
   case ${1:-} in
   --hook) after_commit "${2:-config}" ;;
   install | uninstall)
-    case $#${2:-} in
-    1) "$1" all ;;
-    2--local) "$1" local ;;
-    *) die "usage: git hex $1 [--local]" ;;
+    action=$1
+    shift
+    case $#:${1:-} in
+    0:) "$action" all ;;
+    1:--local) "$action" local ;;
+    ?: | ?:-*) die "usage: git hex $action [--local | <folder>...]" ;;
+    *) in_folders "$action" "$@" ;;
     esac
     return
     ;;

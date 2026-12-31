@@ -16,9 +16,63 @@ jobs:
           - { os: ubuntu-latest, shell: /bin/bash }
           - { os: macos-latest, shell: /bin/bash }
           - { os: macos-latest, shell: /bin/zsh }
+          - { os: windows-latest, shell: /bin/sh }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
       - run: sh test/run.sh
         env:
           TEST_SHELL: ${{ matrix.shell }}
+
+  # Outside Git Bash: install, commit and uninstall like people on Windows do.
+  windows:
+    runs-on: windows-latest
+    env:
+      RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
+      HEXCOMMIT_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/git-hex
+      GIT_AUTHOR_NAME: t
+      GIT_AUTHOR_EMAIL: t@example.com
+      GIT_COMMITTER_NAME: t
+      GIT_COMMITTER_EMAIL: t@example.com
+    steps:
+      - name: PowerShell
+        shell: powershell
+        run: |
+          git -c alias.get="!curl -fsSL $env:RAW/install.sh | sh" get
+          git init -q -b main shell; cd shell
+          $env:HEXCOMMIT = 'always'
+          $card = cmd /c "git commit -q --allow-empty -m one 2>&1" | Out-String
+          if ($card -notmatch '1 of 64') { throw "no card: $card" }
+          Write-Host $card
+      - name: PowerShell 7
+        shell: pwsh
+        run: |
+          Remove-Item $HOME/bin/git-hex
+          git -c alias.get="!curl -fsSL $env:RAW/install.sh | sh" get
+          git hex --version
+      - name: cmd
+        shell: cmd
+        run: |
+          del "%USERPROFILE%\bin\git-hex"
+          git -c alias.get="!curl -fsSL %RAW%/install.sh | sh" get
+          cd shell
+          set HEXCOMMIT=always
+          git commit -q --allow-empty -m two 2>&1 | findstr omen
+      # HEXCOMMIT is not set here: the card has to notice the terminal itself.
+      - name: Git Bash and cmd windows
+        shell: bash
+        run: |
+          cd shell
+          unset LANG LC_ALL LC_CTYPE
+          window() { timeout 60 mintty -w hide -h never --log "$1" -e "${@:2}"; sleep 2; cat "$1"; grep -q omen "$1"; }
+          echo '@git commit -q --allow-empty -m four' >four.cmd
+          window bash.txt /usr/bin/bash --login -c "cd '$PWD' && git commit -q --allow-empty -m three; sleep 1"
+          window cmd.txt "$(cygpath "$COMSPEC")" //c four.cmd
+      - name: Uninstall
+        shell: powershell
+        run: |
+          git hex uninstall
+          if (Test-Path $HOME/bin/git-hex) { throw 'git-hex is still there' }

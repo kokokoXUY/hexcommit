@@ -43,7 +43,14 @@ after the install, and cannot stop a commit.
 
 ## Install
 
-The command above puts `git-hex` into `~/.local/bin` and sets up the hook.
+The command above puts `git-hex` into `~/.local/bin` (`~/bin` on Windows) and
+sets up the hook. It works on Linux, macOS and in Git Bash on Windows. In
+PowerShell or cmd, let Git run it:
+
+```sh
+git -c alias.get="!curl -fsSL https://raw.githubusercontent.com/kokokoXUY/hexcommit/main/install.sh | sh" get
+```
+
 If you would rather read the code first:
 
 ```sh
@@ -54,15 +61,13 @@ sh hexcommit/install.sh
 | Your Git | Where it works |
 |---|---|
 | 2.54 or newer | In all your repositories, through your global Git config |
-| older | In the repository you are in. Run `git hex install` in each one that should have it |
+| older | In the repository you are in. For the others, run `git hex install` there, or `git hex install ~/code` for every repository in a folder |
 
 Uninstall everything, the program included:
 
 ```sh
 git hex uninstall
 ```
-
-Linux and macOS. On Windows, Git Bash should do, but nobody has tested it yet.
 
 ### Your existing hooks are safe
 

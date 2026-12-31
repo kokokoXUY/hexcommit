@@ -1,7 +1,12 @@
 #!/bin/sh
 # Installs hexcommit: puts git-hex into ~/.local/bin and sets up the hook.
+# On Windows that is ~/bin, which Git for Windows has on its PATH everywhere.
 #
 #   curl -fsSL https://raw.githubusercontent.com/kokokoXUY/hexcommit/main/install.sh | sh
+#
+# In PowerShell or cmd, let Git run the same line:
+#
+#   git -c alias.get="!curl -fsSL https://raw.githubusercontent.com/kokokoXUY/hexcommit/main/install.sh | sh" get
 #
 # HEXCOMMIT_BIN  another folder to install into
 # HEXCOMMIT_URL  another place to download git-hex from
@@ -27,7 +32,12 @@ download() {
 main() {
   command -v git >/dev/null 2>&1 || die 'needs git'
   url=${HEXCOMMIT_URL:-https://raw.githubusercontent.com/kokokoXUY/hexcommit/main/git-hex}
-  bin=${HEXCOMMIT_BIN:-$HOME/.local/bin}
+  case $(uname -s) in
+  CYGWIN*) bin=$HOME/.local/bin ;;
+  *_NT*) bin=$HOME/bin ;;
+  *) bin=$HOME/.local/bin ;;
+  esac
+  bin=${HEXCOMMIT_BIN:-$bin}
   program=$bin/git-hex
 
   if [ -e "$program" ] && ! grep -q '^# hexcommit - ' "$program"; then
